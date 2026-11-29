@@ -1,0 +1,7 @@
+# Keep workflow files and assets byte-for-byte identical on every machine:
+# no line-ending conversion, so the JSON always matches the official n8n template exactly.
+*.json  -text
+*.html  -text
+*.xlsx  binary
+*.png   binary
+*.jpg   binary

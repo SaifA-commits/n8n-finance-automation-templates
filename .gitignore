@@ -1,0 +1,22 @@
+# Personal workflow exports: never commit these.
+# Exports from your own n8n can contain credential names/IDs, sheet IDs, email addresses and pinned data.
+private/
+exports/
+*-export.json
+*.local.json
+
+# Secrets and environment files
+.env
+.env.*
+*.pem
+*.key
+
+# OS and editor files
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+
+# Office lock files (created while a spreadsheet is open)
+~$*

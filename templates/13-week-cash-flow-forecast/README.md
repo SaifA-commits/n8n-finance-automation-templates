@@ -60,9 +60,13 @@ Founders, finance managers, bookkeepers and fractional CFOs who track cash in a 
 - One currency per forecast.
 - The forecast is only as good as the expected items in the sheet.
 
+## Security
+
+The workflow file contains no credentials or personal data. Your Google accounts are connected inside your own n8n instance after import. Don't share a copy you exported from your n8n, because it can include your sheet ID and email address. See [SECURITY.md](../../SECURITY.md).
+
 ## License
 
-MIT. See [LICENSE](../LICENSE).
+MIT. See [LICENSE](../../LICENSE).
 
 ---
 
