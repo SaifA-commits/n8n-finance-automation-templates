@@ -1,0 +1,494 @@
+{
+  "name": "Email a weekly 13-week cash flow forecast from Google Sheets",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "weeks",
+              "triggerAtDay": [
+                1
+              ],
+              "triggerAtHour": 7
+            }
+          ]
+        }
+      },
+      "id": "c70beea8-284c-4e59-95a8-558f72f1bb96",
+      "name": "Every Monday at 7am",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.4,
+      "position": [
+        0,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "8fd60cee-0aff-46ad-af09-532bc3996a00",
+              "name": "spreadsheetUrl",
+              "type": "string",
+              "value": "https://docs.google.com/spreadsheets/d/YOUR_SPREADSHEET_ID/edit"
+            },
+            {
+              "id": "c960b6ad-e500-4303-be48-22a8af660c7e",
+              "name": "reportRecipient",
+              "type": "string",
+              "value": "YOUR_EMAIL_ADDRESS"
+            },
+            {
+              "id": "d414b5c0-92aa-4aec-9958-accc58c52f7a",
+              "name": "minimumCashBalance",
+              "type": "number",
+              "value": 25000
+            },
+            {
+              "id": "d4417647-b21c-4d61-b911-ce4057636809",
+              "name": "currencyCode",
+              "type": "string",
+              "value": "USD"
+            },
+            {
+              "id": "b6613270-5809-4bb6-8cc5-d3d683b6f26c",
+              "name": "companyName",
+              "type": "string",
+              "value": "Acme Ltd"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "a5420ede-aaf8-4366-8af9-a403ec87bac0",
+      "name": "Set forecast settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.5,
+      "position": [
+        240,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $('Set forecast settings').first().json.spreadsheetUrl }}",
+          "mode": "url"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Bank Balance",
+          "mode": "name"
+        },
+        "options": {}
+      },
+      "id": "17bc7d64-bf31-424e-b1f7-e1c7ed79bc0b",
+      "name": "Read bank balance log",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        480,
+        200
+      ],
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $('Set forecast settings').first().json.spreadsheetUrl }}",
+          "mode": "url"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Cash Items",
+          "mode": "name"
+        },
+        "options": {}
+      },
+      "id": "77fb6315-59ea-436c-97e6-42ea9a0d9a7a",
+      "name": "Read expected cash items",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        720,
+        200
+      ],
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// Builds a 13-week cash flow forecast from the bank balance and cash items read from Google Sheets.\n// Weeks run Monday to Sunday. Week 1 is the current week.\n\nconst settings = $('Set forecast settings').first().json;\nconst minimumCash = Number(settings.minimumCashBalance) || 0;\nconst zone = $now.zoneName; // use the workflow's time zone for every date\nconst today = $now.startOf('day');\n\n// ---------- Helpers ----------\n\n// Read a column by header name, ignoring case and extra spaces.\nfunction field(row, name) {\n  const key = Object.keys(row).find((k) => k.trim().toLowerCase() === name.toLowerCase());\n  return key === undefined ? undefined : row[key];\n}\n\n// Turn \"$12,500.00\", \"12500\", \"-500\" or \"(500)\" into a number. Returns NaN if it can't.\nfunction parseAmount(value) {\n  if (typeof value === 'number') return value;\n  if (value === undefined || value === null) return NaN;\n  const text = String(value).trim();\n  if (text === '') return NaN;\n  const negative = /^\\(.*\\)$/.test(text) || text.includes('-');\n  const digits = text.replace(/[^0-9.]/g, '');\n  if (digits === '') return NaN;\n  const number = parseFloat(digits);\n  return negative ? -number : number;\n}\n\n// Accept YYYY-MM-DD (recommended), YYYY/MM/DD, M/D/YYYY, D.M.YYYY or a Sheets date serial number.\nfunction parseDate(value) {\n  if (value === undefined || value === null || String(value).trim() === '') return null;\n  const text = String(value).trim();\n  if (/^\\d{5}(\\.\\d+)?$/.test(text)) {\n    // Google Sheets serial dates count days from 1899-12-30\n    return DateTime.fromObject({ year: 1899, month: 12, day: 30 }, { zone })\n      .plus({ days: Math.floor(Number(text)) });\n  }\n  for (const format of ['yyyy-MM-dd', 'yyyy/MM/dd', 'M/d/yyyy', 'd.M.yyyy']) {\n    const parsed = DateTime.fromFormat(text, format, { zone });\n    if (parsed.isValid) return parsed.startOf('day');\n  }\n  const iso = DateTime.fromISO(text, { zone });\n  return iso.isValid ? iso.startOf('day') : null;\n}\n\nconst round = (n) => Math.round(n * 100) / 100;\n\n// ---------- 1. Latest bank balance ----------\n\nlet opening = null;\nfor (const { json: row } of $('Read bank balance log').all()) {\n  const date = parseDate(field(row, 'Date'));\n  const balance = parseAmount(field(row, 'Balance'));\n  if (!date || Number.isNaN(balance)) continue;\n  if (!opening || date >= opening.date) opening = { date, balance };\n}\nif (!opening) {\n  throw new Error('No valid bank balance found. Add a row to the \"Bank Balance\" tab with a Date (YYYY-MM-DD) and a Balance.');\n}\n\n// ---------- 2. Empty weekly buckets ----------\n\nconst week1Start = today.startOf('week'); // Luxon weeks start on Monday\nconst weeks = [];\nfor (let i = 0; i < 13; i++) {\n  const start = week1Start.plus({ weeks: i });\n  weeks.push({ number: i + 1, start, end: start.plus({ days: 6 }), cashIn: 0, cashOut: 0 });\n}\nconst forecastEnd = weeks[12].end;\n\n// ---------- 3. Spread every cash item across the weeks ----------\n\nconst repeatSteps = {\n  '': null, none: null, once: null,\n  weekly: { weeks: 1 },\n  biweekly: { weeks: 2 }, 'every 2 weeks': { weeks: 2 }, fortnightly: { weeks: 2 },\n  monthly: { months: 1 },\n  quarterly: { months: 3 },\n};\n\nconst scheduled = []; // every dated cash movement inside the 13 weeks\nconst pastDue = [];   // one-off items dated before this week (moved into week 1)\nconst skipped = [];   // rows we could not read, with the reason\n\nfor (const { json: row } of $('Read expected cash items').all()) {\n  const rawType = String(field(row, 'Type') ?? '').trim();\n  const rawAmount = field(row, 'Amount');\n  const rawDate = field(row, 'Expected Date');\n  const description = String(field(row, 'Description') ?? '').trim();\n\n  // Ignore completely blank rows\n  if (!rawType && !description && (rawAmount === undefined || rawAmount === '') && !rawDate) continue;\n\n  const label = row.row_number ? `Row ${row.row_number}` : 'Row';\n  const name = description || '(no description)';\n  const type = rawType.toLowerCase();\n  const direction = ['inflow', 'in', 'cash in'].includes(type) ? 'in'\n    : ['outflow', 'out', 'cash out'].includes(type) ? 'out' : null;\n  const amount = Math.abs(parseAmount(rawAmount));\n  const date = parseDate(rawDate);\n  const repeat = String(field(row, 'Repeat') ?? '').trim().toLowerCase();\n\n  if (!direction) { skipped.push({ row: label, description: name, reason: `Type must be Inflow or Outflow (found \"${rawType}\")` }); continue; }\n  if (Number.isNaN(amount)) { skipped.push({ row: label, description: name, reason: `Amount is not a number (found \"${rawAmount ?? ''}\")` }); continue; }\n  if (!date) { skipped.push({ row: label, description: name, reason: `Expected Date is not a valid date (found \"${rawDate ?? ''}\")` }); continue; }\n  if (!(repeat in repeatSteps)) { skipped.push({ row: label, description: name, reason: `Repeat must be blank, Weekly, Biweekly, Monthly or Quarterly (found \"${repeat}\")` }); continue; }\n\n  const step = repeatSteps[repeat];\n  const occurrences = [];\n  if (!step) {\n    // One-off item: past-due items are still expected, so they land in week 1\n    if (date < week1Start) {\n      occurrences.push(week1Start);\n      pastDue.push({ description: name, category: String(field(row, 'Category') ?? ''), direction, amount: round(amount), originalDate: date.toISODate() });\n    } else if (date <= forecastEnd) {\n      occurrences.push(date);\n    }\n  } else {\n    // Recurring item: count forward from the first date; skip occurrences before this week\n    const unit = Object.keys(step)[0];\n    for (let n = 0; n < 10000; n++) {\n      const next = date.plus({ [unit]: step[unit] * n });\n      if (next > forecastEnd) break;\n      if (next >= week1Start) occurrences.push(next);\n    }\n  }\n\n  for (const when of occurrences) {\n    const index = Math.floor(Math.round(when.diff(week1Start, 'days').days) / 7);\n    if (direction === 'in') weeks[index].cashIn += amount;\n    else weeks[index].cashOut += amount;\n    scheduled.push({ week: index + 1, date: when.toISODate(), description: name, category: String(field(row, 'Category') ?? ''), direction, amount: round(amount) });\n  }\n}\n\n// ---------- 4. Running balance per week (column names match the Forecast tab) ----------\n\nlet balance = opening.balance;\nconst updatedAt = $now.toFormat('yyyy-MM-dd HH:mm');\nconst forecastRows = weeks.map((w) => {\n  const openingBalance = balance;\n  const closingBalance = openingBalance + w.cashIn - w.cashOut;\n  balance = closingBalance;\n  return {\n    'Week': `W${String(w.number).padStart(2, '0')}`,\n    'Week Start': w.start.toISODate(),\n    'Week End': w.end.toISODate(),\n    'Opening Balance': round(openingBalance),\n    'Cash In': round(w.cashIn),\n    'Cash Out': round(w.cashOut),\n    'Net Cash Flow': round(w.cashIn - w.cashOut),\n    'Closing Balance': round(closingBalance),\n    'Below Minimum': closingBalance < minimumCash ? 'YES' : 'no',\n    'Updated At': updatedAt,\n  };\n});\n\n// ---------- 5. Summary for the email ----------\n\nconst lowestWeek = forecastRows.reduce((low, w) => (w['Closing Balance'] < low['Closing Balance'] ? w : low));\nconst firstShortfall = forecastRows.find((w) => w['Below Minimum'] === 'YES') || null;\nconst largestUpcoming = scheduled\n  .filter((s) => s.week <= 4)\n  .sort((a, b) => b.amount - a.amount)\n  .slice(0, 8);\n\nreturn [{\n  json: {\n    companyName: settings.companyName || '',\n    currencyCode: settings.currencyCode || 'USD',\n    minimumCashBalance: minimumCash,\n    bankBalance: round(opening.balance),\n    bankBalanceDate: opening.date.toISODate(),\n    bankBalanceAgeDays: Math.round(today.diff(opening.date, 'days').days),\n    totalCashIn: round(weeks.reduce((sum, w) => sum + w.cashIn, 0)),\n    totalCashOut: round(weeks.reduce((sum, w) => sum + w.cashOut, 0)),\n    endingBalance: forecastRows[12]['Closing Balance'],\n    lowestWeek,\n    firstShortfall,\n    largestUpcoming,\n    pastDue,\n    skipped,\n    weeks: forecastRows,\n  },\n}];\n"
+      },
+      "id": "f606da68-a2ff-4e83-8916-55b416d5f6f6",
+      "name": "Calculate 13-week forecast",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1040,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "fieldToSplitOut": "weeks",
+        "options": {}
+      },
+      "id": "0b0fd97d-53dc-4de0-bc76-39602dec83d8",
+      "name": "Split forecast into weekly rows",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1.1,
+      "position": [
+        1360,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $('Set forecast settings').first().json.spreadsheetUrl }}",
+          "mode": "url"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Forecast",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "Week"
+          ],
+          "schema": [
+            {
+              "id": "Week",
+              "displayName": "Week",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Week Start",
+              "displayName": "Week Start",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Week End",
+              "displayName": "Week End",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Opening Balance",
+              "displayName": "Opening Balance",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Cash In",
+              "displayName": "Cash In",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Cash Out",
+              "displayName": "Cash Out",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Net Cash Flow",
+              "displayName": "Net Cash Flow",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Closing Balance",
+              "displayName": "Closing Balance",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Below Minimum",
+              "displayName": "Below Minimum",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Updated At",
+              "displayName": "Updated At",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {
+          "cellFormat": "USER_ENTERED"
+        }
+      },
+      "id": "882711c4-c47e-4133-9462-df6027f70f1c",
+      "name": "Update Forecast tab",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        1600,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Turns the forecast into an HTML email: headline numbers, a 13-week table and items that need attention.\n\nconst f = $('Calculate 13-week forecast').first().json;\n\n// Stop with a clear message if the report email was never filled in\nconst recipient = String($('Set forecast settings').first().json.reportRecipient || '').trim();\nif (!recipient.includes('@')) {\n  throw new Error('Enter the email address that should receive the report in \"reportRecipient\" in the \"Set forecast settings\" node.');\n}\n\n// Currency formatting (falls back to plain numbers if the currency code is not recognised)\nlet money;\ntry {\n  const formatter = new Intl.NumberFormat('en-US', { style: 'currency', currency: f.currencyCode, maximumFractionDigits: 0 });\n  money = (n) => formatter.format(n);\n} catch (error) {\n  money = (n) => `${Math.round(n).toLocaleString('en-US')} ${f.currencyCode}`;\n}\n\n// Text from the sheet goes into HTML, so escape it\nconst esc = (text) => String(text ?? '').replace(/[&<>\"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;', \"'\": '&#39;' }[c]));\nconst day = (iso) => DateTime.fromISO(iso).toFormat('LLL d');\nconst weekNumber = (w) => Number(w['Week'].slice(1));\nconst signed = (item) => (item.direction === 'in' ? '+' : '−') + money(item.amount);\n\nconst cell = 'padding:6px 10px;border-bottom:1px solid #e5e7eb;';\nconst right = `${cell}text-align:right;`;\n\n// ---------- Subject line ----------\nconst prefix = f.companyName ? `${f.companyName}: ` : '';\nconst subject = f.firstShortfall\n  ? `${prefix}⚠️ Cash drops below ${money(f.minimumCashBalance)} in week ${weekNumber(f.firstShortfall)} (${day(f.firstShortfall['Week Start'])})`\n  : `${prefix}13-week cash forecast: lowest balance ${money(f.lowestWeek['Closing Balance'])} in week ${weekNumber(f.lowestWeek)}`;\n\n// ---------- Headline numbers ----------\nconst tile = (label, value, color = '#111827') =>\n  `<td style=\"padding:12px;border:1px solid #e5e7eb;border-radius:6px;width:25%;\">\n     <div style=\"font-size:12px;color:#6b7280;\">${label}</div>\n     <div style=\"font-size:18px;font-weight:bold;color:${color};\">${value}</div>\n   </td>`;\nconst lowestColor = f.lowestWeek['Below Minimum'] === 'YES' ? '#b91c1c' : '#111827';\nconst tiles = `<table style=\"border-collapse:separate;border-spacing:6px;width:100%;\"><tr>\n  ${tile(`Bank balance (${day(f.bankBalanceDate)})`, money(f.bankBalance))}\n  ${tile(`Lowest balance (week ${weekNumber(f.lowestWeek)})`, money(f.lowestWeek['Closing Balance']), lowestColor)}\n  ${tile('Balance after 13 weeks', money(f.endingBalance))}\n  ${tile('Minimum cash level', money(f.minimumCashBalance))}\n</tr></table>`;\n\n// ---------- 13-week table (weeks below the minimum are shaded red) ----------\nconst rows = f.weeks.map((w) => {\n  const shade = w['Below Minimum'] === 'YES' ? 'background:#fdecea;' : '';\n  return `<tr style=\"${shade}\">\n    <td style=\"${cell}\">${weekNumber(w)}</td>\n    <td style=\"${cell}\">${day(w['Week Start'])} – ${day(w['Week End'])}</td>\n    <td style=\"${right}\">${money(w['Cash In'])}</td>\n    <td style=\"${right}\">${money(w['Cash Out'])}</td>\n    <td style=\"${right}\">${money(w['Net Cash Flow'])}</td>\n    <td style=\"${right}font-weight:bold;\">${money(w['Closing Balance'])}</td>\n  </tr>`;\n}).join('');\nconst head = (label, align = 'left') => `<th style=\"${cell}text-align:${align};background:#f3f4f6;\">${label}</th>`;\nconst table = `<table style=\"border-collapse:collapse;width:100%;font-size:13px;\">\n  <tr>${head('Week')}${head('Dates')}${head('Cash in', 'right')}${head('Cash out', 'right')}${head('Net', 'right')}${head('Closing balance', 'right')}</tr>\n  ${rows}\n</table>`;\n\n// ---------- Items that need attention ----------\nconst notes = [];\nif (f.firstShortfall) {\n  const shortWeeks = f.weeks.filter((w) => w['Below Minimum'] === 'YES').map(weekNumber).join(', ');\n  notes.push(`<li><b>Cash falls below ${money(f.minimumCashBalance)}</b> in week(s) ${shortWeeks}. Consider chasing receivables, delaying payments or arranging financing.</li>`);\n}\nif (f.bankBalanceAgeDays > 7) {\n  notes.push(`<li><b>The bank balance is ${f.bankBalanceAgeDays} days old</b> (${esc(f.bankBalanceDate)}). Add a new row to the Bank Balance tab for an accurate forecast.</li>`);\n}\nif (f.pastDue.length) {\n  const list = f.pastDue.map((p) => `${esc(p.description)} (${signed(p)}, due ${esc(p.originalDate)})`).join('; ');\n  notes.push(`<li><b>${f.pastDue.length} past-due item(s) counted in week 1:</b> ${list}. Update the date, or delete the row if the cash has already moved.</li>`);\n}\nif (f.skipped.length) {\n  const list = f.skipped.map((s) => `${esc(s.row)} – ${esc(s.description)}: ${esc(s.reason)}`).join('<br>');\n  notes.push(`<li><b>${f.skipped.length} row(s) in Cash Items were skipped:</b><br>${list}</li>`);\n}\nconst attention = notes.length\n  ? `<h3 style=\"margin:24px 0 8px;\">Needs attention</h3><ul style=\"padding-left:18px;font-size:13px;\">${notes.join('')}</ul>`\n  : '';\n\n// ---------- Largest movements in the next 4 weeks ----------\nconst upcoming = f.largestUpcoming.length\n  ? `<h3 style=\"margin:24px 0 8px;\">Largest items in the next 4 weeks</h3>\n     <table style=\"border-collapse:collapse;width:100%;font-size:13px;\">\n       ${f.largestUpcoming.map((i) => `<tr>\n         <td style=\"${cell}\">${day(i.date)}</td>\n         <td style=\"${cell}\">${esc(i.description)}</td>\n         <td style=\"${cell}color:#6b7280;\">${esc(i.category)}</td>\n         <td style=\"${right}color:${i.direction === 'in' ? '#047857' : '#b91c1c'};\">${signed(i)}</td>\n       </tr>`).join('')}\n     </table>`\n  : '';\n\nconst html = `<div style=\"font-family:Arial,Helvetica,sans-serif;color:#111827;max-width:760px;\">\n  <h2 style=\"margin:0 0 4px;\">${esc(prefix)}13-week cash flow forecast</h2>\n  <div style=\"color:#6b7280;font-size:13px;margin-bottom:12px;\">Week of ${day(f.weeks[0]['Week Start'])} to ${day(f.weeks[12]['Week End'])} · total cash in ${money(f.totalCashIn)} · total cash out ${money(f.totalCashOut)}</div>\n  ${tiles}\n  ${attention}\n  <h3 style=\"margin:24px 0 8px;\">Weekly forecast</h3>\n  ${table}\n  ${upcoming}\n  <p style=\"color:#6b7280;font-size:12px;margin-top:24px;\">The Forecast tab in your Google Sheet has also been updated.</p>\n</div>`;\n\nreturn [{ json: { subject, html } }];\n"
+      },
+      "id": "87c0ee3d-66bf-4c14-9a39-9056b4b165a1",
+      "name": "Build HTML email report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1920,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $('Set forecast settings').first().json.reportRecipient }}",
+        "subject": "={{ $json.subject }}",
+        "emailType": "html",
+        "message": "={{ $json.html }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "id": "b12b0858-5825-408b-afc8-b9e5c7170756",
+      "name": "Email forecast report",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        2160,
+        200
+      ],
+      "webhookId": "082dfa9e-eba0-432f-a207-d5ed3822244b"
+    },
+    {
+      "parameters": {
+        "content": "## Email a weekly 13-week cash flow forecast from Google Sheets\n\nWarns founders, finance teams and bookkeepers weeks before cash runs short.\n\n### How it works\n1. Runs every Monday at 7:00.\n2. Reads the latest bank balance and all expected cash items from Google Sheets.\n3. Repeats recurring items and moves past-due one-off items into week 1.\n4. Calculates opening balance, cash in, cash out and closing balance for each of the next 13 weeks (Monday to Sunday).\n5. Overwrites rows W01 to W13 in the **Forecast** tab.\n6. Emails an HTML report that flags weeks below your minimum cash, past-due items and rows it could not read.\n\n### Setup steps\n- [ ] Create a Google Sheet with three tabs and these headers in row 1:\n  - **Bank Balance**: `Date`, `Balance`\n  - **Cash Items**: `Type` (Inflow or Outflow), `Category`, `Description`, `Amount`, `Expected Date`, `Repeat` (blank, Weekly, Biweekly, Monthly or Quarterly)\n  - **Forecast**: `Week`, `Week Start`, `Week End`, `Opening Balance`, `Cash In`, `Cash Out`, `Net Cash Flow`, `Closing Balance`, `Below Minimum`, `Updated At`\n- [ ] Enter dates as YYYY-MM-DD and amounts as plain positive numbers.\n- [ ] Connect your Google Sheets and Gmail credentials.\n- [ ] In **Set forecast settings**, enter your sheet URL, report email address, minimum cash balance and currency code.\n- [ ] Run the workflow once, check the email, then activate it.\n\n### Customization\n- Change the day and time in **Every Monday at 7am**.\n- Send to Slack or Microsoft Teams instead of Gmail.\n- Add a category breakdown or a worst-case scenario.\n\n**Limitations:** one currency only. Delete rows once the cash has moved, because your bank balance already includes them.",
+        "height": 880,
+        "width": 600
+      },
+      "id": "89772b6c-65de-4b3d-808c-98b7a64e532a",
+      "name": "Overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -760,
+        -260
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## Load settings and sheet data\nReads your settings, the latest bank balance and every expected cash item. Edit **Set forecast settings** before the first run.",
+        "height": 440,
+        "width": 940,
+        "color": 7
+      },
+      "id": "807ca8ac-d513-44c4-a693-b42ae6f2efa0",
+      "name": "Section: load data",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -80,
+        -40
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## Calculate the forecast\nRepeats recurring items, places each item in its week and flags weeks below your minimum cash.",
+        "height": 440,
+        "width": 380,
+        "color": 7
+      },
+      "id": "bb903da0-06d8-45e7-be0c-788e2bb92de5",
+      "name": "Section: calculate",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        900,
+        -40
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## Update the Forecast tab\nWrites one row per week. Rows W01 to W13 are overwritten on every run.",
+        "height": 440,
+        "width": 440,
+        "color": 7
+      },
+      "id": "ad12d311-d101-472a-a493-609ef8dea2cd",
+      "name": "Section: update sheet",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1320,
+        -40
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## Email the summary\nBuilds the HTML report. The subject line warns you when cash drops below your minimum.",
+        "height": 440,
+        "width": 480,
+        "color": 7
+      },
+      "id": "2b41729d-0ac4-4a13-9d26-b87f700e9be3",
+      "name": "Section: email",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1800,
+        -40
+      ]
+    }
+  ],
+  "connections": {
+    "Every Monday at 7am": {
+      "main": [
+        [
+          {
+            "node": "Set forecast settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set forecast settings": {
+      "main": [
+        [
+          {
+            "node": "Read bank balance log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read bank balance log": {
+      "main": [
+        [
+          {
+            "node": "Read expected cash items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read expected cash items": {
+      "main": [
+        [
+          {
+            "node": "Calculate 13-week forecast",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Calculate 13-week forecast": {
+      "main": [
+        [
+          {
+            "node": "Split forecast into weekly rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split forecast into weekly rows": {
+      "main": [
+        [
+          {
+            "node": "Update Forecast tab",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Forecast tab": {
+      "main": [
+        [
+          {
+            "node": "Build HTML email report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build HTML email report": {
+      "main": [
+        [
+          {
+            "node": "Email forecast report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
